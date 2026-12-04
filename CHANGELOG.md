@@ -20,9 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Bundle config option `norvutec_cron_manager.run_lock_ttl` (float, seconds, min 1,
-  default 300). Should be greater than the `cron-manager:run` process timeout (60s).
+  default 300). Should be greater than each job's process timeout (default 60s).
+- Optional `timeout` parameter on `#[Cronjob]` (seconds, `int`, nullable).
+  `null`/omitted keeps the previous default of **60** seconds in
+  `cron-manager:run`; `0` disables the Symfony `Process` timeout. The value is
+  carried via `CronjobDefinition` (attribute registration, no DB persistence).
 - Unit tests covering parallel claims, reclaim after release, and lock retention
   across `claimRunLock()` return.
+- Unit tests for `#[Cronjob]` timeout defaults and `CronjobDefinition` exposure.
 
 ## [8.1.1] - previous
 

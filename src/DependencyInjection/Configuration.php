@@ -17,7 +17,7 @@ class Configuration implements ConfigurationInterface
         $rootNode
             ->children()
                 ->floatNode('run_lock_ttl')
-                    ->info('TTL in seconds for cronmanager:job:<tag> locks. Should exceed the cron-manager:run process timeout (60s). On crash the lock expires after this TTL.')
+                    ->info('TTL in seconds for cronmanager:job:<tag> locks. Should exceed each job\'s process timeout (default 60s via #[Cronjob] timeout, or longer if configured). On crash the lock expires after this TTL.')
                     ->defaultValue(self::DEFAULT_RUN_LOCK_TTL)
                     ->min(1.0)
                 ->end()

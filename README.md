@@ -49,12 +49,38 @@ You now have access to the following routes:
 * ``cronmanager_index`` : Overview of all jobs
 * ``cronmanager_details`` : Details of a specific job
 
-7. Optional: configure the job-lock TTL (default 300 seconds). The value should exceed the ``cron-manager:run`` process timeout (60s). On crash the lock expires after this TTL:
+7. Optional: configure the job-lock TTL (default 300 seconds). The value should exceed each job's process timeout (default 60s). On crash the lock expires after this TTL:
 ```yaml
 # config/packages/norvutec_cron_manager.yaml
 norvutec_cron_manager:
     run_lock_ttl: 300
 ```
+
+Defining cronjobs
+-----------------
+
+Annotate Symfony console commands with ``#[Cronjob]``:
+
+```php
+use Norvutec\CronManagerBundle\Attribute\Cronjob;
+use Symfony\Component\Console\Attribute\AsCommand;
+use Symfony\Component\Console\Command\Command;
+
+#[AsCommand(name: 'app:example')]
+#[Cronjob(
+    tag: 'example_job',
+    name: 'Example job',
+    cronExpression: '*/5 * * * *',
+    // commandArgs: ['--foo=bar'],
+    // timeout: 120, // seconds; null/omitted = 60; 0 = no timeout
+)]
+class ExampleCommand extends Command
+{
+    // ...
+}
+```
+
+``timeout`` is optional (seconds, ``int``, nullable). Omitted or ``null`` keeps the previous default of **60** seconds for the child process started by ``cron-manager:run``. ``0`` disables the process timeout (Symfony ``Process``). Jobs are registered from attributes at runtime — nothing is persisted for cron/args/timeout, so consumers need **no database migration** for this option.
 
 Available commands
 ------------------
