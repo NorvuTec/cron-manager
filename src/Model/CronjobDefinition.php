@@ -42,4 +42,13 @@ class CronjobDefinition {
         return $this->cronjob->getCommandArgs();
     }
 
+    /**
+     * Process timeout in seconds for {@see \Symfony\Component\Process\Process}.
+     * null means the attribute default (resolved by the runner to {@see Cronjob::DEFAULT_TIMEOUT}).
+     * 0 means no timeout.
+     */
+    public function getTimeout(): ?int {
+        return $this->cronjob->getTimeout();
+    }
+
 }

@@ -2,6 +2,7 @@
 
 namespace Norvutec\CronManagerBundle\Command;
 
+use Norvutec\CronManagerBundle\Attribute\Cronjob;
 use Norvutec\CronManagerBundle\Entity\CronJobHistory;
 use Norvutec\CronManagerBundle\Model\CronJobStatus;
 use Norvutec\CronManagerBundle\Model\Exception\CronjobNotFoundException;
@@ -76,7 +77,8 @@ class CronManagerRunCommand extends Command
                 $job->getCommand(),
                 ...$job->getExecutionArgs(),
             ];
-            $process = new Process($command, timeout: 60);
+            // null attribute => default 60s; 0 => no timeout (Process treats 0 as null).
+            $process = new Process($command, timeout: $job->getTimeout() ?? Cronjob::DEFAULT_TIMEOUT);
             $jobHistory = new CronJobHistory();
             $jobHistory->setTag($job->getTag());
             $jobHistory->setName($job->getName());
