@@ -49,12 +49,22 @@ You now have access to the following routes:
 * ``cronmanager_index`` : Overview of all jobs
 * ``cronmanager_details`` : Details of a specific job
 
-7. Optional: configure the job-lock TTL (default 300 seconds). The value should exceed each job's process timeout (default 60s). On crash the lock expires after this TTL:
+7. Optional: configure the job-lock TTL (default 300 seconds) and maximum persisted output/error size per stream (default 65536 bytes = 64 KiB):
 ```yaml
 # config/packages/norvutec_cron_manager.yaml
 norvutec_cron_manager:
     run_lock_ttl: 300
+    max_output_bytes: 65536
 ```
+* ``run_lock_ttl`` should exceed each job's process timeout (default 60s). On crash the lock expires after this TTL.
+* ``max_output_bytes`` caps both ``output`` and ``error`` streams UTF-8-safely (during streaming and before saving to ``cronjob_history``) and appends a truncation notice when bytes are omitted. If persisting ``CronJobHistory`` still fails (e.g. DB connection drop), the repository sets ``status = FAILED`` and ``exitAt``, reconnects DBAL, writes a compact fallback ``UPDATE``, and resets a closed ``EntityManager``.
+
+Due-window rules (``isOnDue()``)
+--------------------------------
+
+* A completed run (``SUCCESS`` **or** ``FAILED``) within the current due window (``runAt >= previous scheduled run date``) marks the window as done so failing jobs do not restart every minute in the same window.
+* An unclosed ``RUNNING`` entry (``exitAt IS NULL``) also prevents restarts while it belongs to the current due window **or** while its age is below ``max(ceil(run_lock_ttl), job timeout)``. Once a ``RUNNING`` entry is both from an earlier window and older than that threshold, it is treated as stale (e.g. after ``SIGKILL``/OOM) so the job can recover automatically in a later window.
+* Use ``bin/console cron-manager:run --force <tag>`` to override ``isOnDue()`` manually.
 
 Defining cronjobs
 -----------------

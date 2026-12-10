@@ -3,6 +3,7 @@
 namespace Norvutec\CronManagerBundle\Command;
 
 use Norvutec\CronManagerBundle\Attribute\Cronjob;
+use Norvutec\CronManagerBundle\DependencyInjection\Configuration;
 use Norvutec\CronManagerBundle\Entity\CronJobHistory;
 use Norvutec\CronManagerBundle\Model\CronJobStatus;
 use Norvutec\CronManagerBundle\Model\Exception\CronjobNotFoundException;
@@ -28,7 +29,8 @@ class CronManagerRunCommand extends Command
     public function __construct(
         private readonly string                 $projectDir,
         private readonly CronManagerService     $service,
-        private readonly CronJobHistoryRepository $historyRepository
+        private readonly CronJobHistoryRepository $historyRepository,
+        private readonly int                    $maxOutputBytes = Configuration::DEFAULT_MAX_OUTPUT_BYTES,
     )
     {
         parent::__construct();
@@ -45,6 +47,12 @@ class CronManagerRunCommand extends Command
     {
         $job = null;
         $jobHistory = null;
+        $maxOutputBytes = max(0, $this->maxOutputBytes);
+        $keptOutputBytes = 0;
+        $omittedOutputBytes = 0;
+        $keptErrorBytes = 0;
+        $omittedErrorBytes = 0;
+
         try {
             $forceJob = (bool) $input->getOption('force');
             if ($input->getArgument('job')) {
@@ -86,21 +94,32 @@ class CronManagerRunCommand extends Command
             $jobHistory->setHost(gethostname());
             $jobHistory->setStatus(CronJobStatus::RUNNING);
             $this->historyRepository->save($jobHistory, true);
-            $process->start(function (string $type, string $buffer) use ($jobHistory, $output): void {
+            $process->start(function (string $type, string $buffer) use (
+                $jobHistory,
+                $output,
+                $maxOutputBytes,
+                &$keptOutputBytes,
+                &$omittedOutputBytes,
+                &$keptErrorBytes,
+                &$omittedErrorBytes,
+            ): void {
                 if (Process::ERR === $type) {
-                    $jobHistory->addError($buffer);
+                    $this->appendBoundedChunk($buffer, $maxOutputBytes, $keptErrorBytes, $omittedErrorBytes, $jobHistory->addError(...));
                     $output->writeln('<error>'.$buffer.'</error>');
                 } else {
-                    $jobHistory->addOutput($buffer);
+                    $this->appendBoundedChunk($buffer, $maxOutputBytes, $keptOutputBytes, $omittedOutputBytes, $jobHistory->addOutput(...));
                     $output->writeln('<info>'.$buffer.'</info>');
                 }
             });
             while ($process->isRunning()) {
                 time_nanosleep(0, 100000000);
             }
+            $this->finalizeBoundedStreams($jobHistory, $maxOutputBytes, $omittedOutputBytes, $omittedErrorBytes);
             $jobHistory->setExitCode($process->getExitCode());
             $jobHistory->setExitAt(new \DateTime());
-            $this->historyRepository->save($jobHistory, true);
+            if (!$this->saveHistorySafely($jobHistory, $output)) {
+                return Command::FAILURE;
+            }
         } catch (CronjobNotFoundException $e) {
             $output->writeln("<error>[ERROR] {$e->getMessage()}</error>");
             return Command::INVALID;
@@ -110,14 +129,25 @@ class CronManagerRunCommand extends Command
         } catch (ProcessTimedOutException $e) {
             $output->writeln("<error>[ERROR] Cronjob process timed out</error>");
             if ($jobHistory !== null) {
-                $jobHistory->addError($e->getMessage());
+                $this->appendBoundedChunk($e->getMessage(), $maxOutputBytes, $keptErrorBytes, $omittedErrorBytes, $jobHistory->addError(...));
+                $this->finalizeBoundedStreams($jobHistory, $maxOutputBytes, $omittedOutputBytes, $omittedErrorBytes);
                 $exitCode = $e->getProcess()->getExitCode();
                 if ($exitCode === null) {
                     $jobHistory->setStatus(CronJobStatus::FAILED);
                 }
                 $jobHistory->setExitCode($exitCode);
                 $jobHistory->setExitAt(new \DateTime());
-                $this->historyRepository->save($jobHistory, true);
+                $this->saveHistorySafely($jobHistory, $output);
+            }
+            return Command::FAILURE;
+        } catch (\Throwable $e) {
+            $output->writeln("<error>[ERROR] {$e->getMessage()}</error>");
+            if ($jobHistory !== null && $jobHistory->getExitAt() === null) {
+                $this->appendBoundedChunk($e->getMessage(), $maxOutputBytes, $keptErrorBytes, $omittedErrorBytes, $jobHistory->addError(...));
+                $this->finalizeBoundedStreams($jobHistory, $maxOutputBytes, $omittedOutputBytes, $omittedErrorBytes);
+                $jobHistory->setStatus(CronJobStatus::FAILED);
+                $jobHistory->setExitAt(new \DateTime());
+                $this->saveHistorySafely($jobHistory, $output);
             }
             return Command::FAILURE;
         } finally {
@@ -130,5 +160,63 @@ class CronManagerRunCommand extends Command
         return Command::SUCCESS;
     }
 
+    /**
+     * @param callable(string): mixed $append
+     */
+    private function appendBoundedChunk(
+        string $chunk,
+        int $maxBytes,
+        int &$keptBytes,
+        int &$omittedBytes,
+        callable $append,
+    ): void {
+        $len = \strlen($chunk);
+        if ($len === 0) {
+            return;
+        }
 
+        if ($omittedBytes > 0 || $keptBytes >= $maxBytes) {
+            $omittedBytes += $len;
+            return;
+        }
+
+        if ($keptBytes + $len <= $maxBytes) {
+            $append($chunk);
+            $keptBytes += $len;
+            return;
+        }
+
+        $remaining = $maxBytes - $keptBytes;
+        $slice = mb_strcut($chunk, 0, $remaining, 'UTF-8');
+        if ($slice !== '') {
+            $append($slice);
+            $keptBytes += \strlen($slice);
+        }
+        $omittedBytes += $len - \strlen($slice);
+    }
+
+    private function finalizeBoundedStreams(
+        CronJobHistory $jobHistory,
+        int $maxBytes,
+        int $omittedOutputBytes,
+        int $omittedErrorBytes,
+    ): void {
+        if ($omittedOutputBytes > 0) {
+            $jobHistory->addOutput(CronJobHistoryRepository::formatTruncationNotice($omittedOutputBytes, $maxBytes));
+        }
+        if ($omittedErrorBytes > 0) {
+            $jobHistory->addError(CronJobHistoryRepository::formatTruncationNotice($omittedErrorBytes, $maxBytes));
+        }
+    }
+
+    private function saveHistorySafely(CronJobHistory $jobHistory, OutputInterface $output): bool
+    {
+        try {
+            $this->historyRepository->save($jobHistory, true);
+            return true;
+        } catch (\Throwable $e) {
+            $output->writeln("<error>[ERROR] Failed to persist cronjob history: {$e->getMessage()}</error>");
+            return false;
+        }
+    }
 }
