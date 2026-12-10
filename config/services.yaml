@@ -12,7 +12,13 @@ services:
   Norvutec\CronManagerBundle\Command\CronManagerRunCommand:
     bind:
       $projectDir: '%kernel.project_dir%'
+      $maxOutputBytes: '%norvutec_cron_manager.max_output_bytes%'
   Norvutec\CronManagerBundle\Repository\:
     resource: '../src/Repository'
     tags: [ doctrine.repository_service]
+  Norvutec\CronManagerBundle\Repository\CronJobHistoryRepository:
+    arguments:
+      $maxOutputBytes: '%norvutec_cron_manager.max_output_bytes%'
+      $logger: '@?logger'
+    tags: [ doctrine.repository_service ]
 

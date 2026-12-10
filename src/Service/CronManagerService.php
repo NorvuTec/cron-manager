@@ -138,13 +138,6 @@ class CronManagerService {
         });
         /** @var CronjobDefinition $cronjob */
         foreach($cronList as $cronjob) {
-            if(!array_key_exists($cronjob->getTag(), $lastRuns)) {
-                if($this->claimRunLock($cronjob)) {
-                    return $cronjob;
-                }
-                // Could not be claimed, get next
-                continue;
-            }
             if($this->isOnDue($cronjob)) {
                 if($this->claimRunLock($cronjob)) {
                     return $cronjob;
@@ -201,20 +194,51 @@ class CronManagerService {
     }
 
     /**
-     * Checks if the job is on due
-     * @param CronjobDefinition $job Job to check
+     * Checks if the job is due for execution in the current schedule window.
+     *
+     * Rules:
+     * - A completed run in the current due window (runAt >= previous scheduled run date)
+     *   with status SUCCESS or FAILED marks this window as done, preventing immediate
+     *   restarts of failing jobs within the same window.
+     * - An unclosed (RUNNING / exitAt === null) entry prevents restarts while it belongs
+     *   to the current due window (runAt >= previous scheduled run date) OR while its age
+     *   is still below the stale threshold max(ceil(run_lock_ttl), job timeout). Once a
+     *   RUNNING entry is both from an earlier window and older than that threshold, it is
+     *   treated as stale/orphaned (e.g. after SIGKILL/OOM) so the job can recover in a
+     *   later window without manual DB intervention.
+     *
+     * @param CronjobDefinition       $job Job to check
+     * @param \DateTimeInterface|null $now Reference time (defaults to current time)
      * @return bool Is on due
      */
-    public function isOnDue(CronjobDefinition $job): bool {
+    public function isOnDue(CronjobDefinition $job, ?\DateTimeInterface $now = null): bool {
         try {
-            $lastRunDate = $job->getCronExpression()->getPreviousRunDate(new \DateTime(), 0, true);
+            $nowDate = $now !== null ? \DateTimeImmutable::createFromInterface($now) : new \DateTimeImmutable();
+            $lastRunDate = $job->getCronExpression()->getPreviousRunDate($nowDate, 0, true);
+
             $lastCompletedRun = $this->historyRepository->getLastCompleted($job->getTag());
             if (
                 $lastCompletedRun !== null
                 && $lastCompletedRun->getRunAt() >= $lastRunDate
-                && $lastCompletedRun->getStatus() === CronJobStatus::SUCCESS
+                && \in_array($lastCompletedRun->getStatus(), [CronJobStatus::SUCCESS, CronJobStatus::FAILED], true)
             ) {
                 return false;
+            }
+
+            $currentRunning = $this->historyRepository->getCurrentRunning($job->getTag());
+            if ($currentRunning !== null) {
+                if ($currentRunning->getRunAt() >= $lastRunDate) {
+                    return false;
+                }
+
+                $staleThresholdSeconds = max(
+                    (int) ceil($this->runLockTtl),
+                    $job->getTimeout() ?? Cronjob::DEFAULT_TIMEOUT,
+                );
+                $runningAgeSeconds = $nowDate->getTimestamp() - $currentRunning->getRunAt()->getTimestamp();
+                if ($runningAgeSeconds < $staleThresholdSeconds) {
+                    return false;
+                }
             }
         } catch (\Exception) {
             return false;

@@ -15,6 +15,7 @@ class NorvutecCronManagerExtension extends Extension
         $config = $this->processConfiguration($configuration, $configs);
 
         $container->setParameter('norvutec_cron_manager.run_lock_ttl', $config['run_lock_ttl']);
+        $container->setParameter('norvutec_cron_manager.max_output_bytes', $config['max_output_bytes']);
 
         $loader = new YamlFileLoader(
             $container,
